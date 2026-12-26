@@ -1,0 +1,315 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[a4paper,margin=0.72in,columnsep=0.26in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs,tabularx}
+\usepackage{graphicx}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{xcolor}
+\hypersetup{pdftitle={When Does Rollback Help? Restoring the Best Checkpoint Before Reducing the Learning Rate},pdfauthor={Raj Kamal Jha}}
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.5em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{8pt plus 2pt minus 1pt}{3pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{6pt plus 2pt minus 1pt}{2pt plus 1pt}
+\titlespacing*{\paragraph}{0pt}{4pt plus 1pt minus 1pt}{0.7em}
+\setlist{nosep,leftmargin=*}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.9}\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.07}\renewcommand{\floatpagefraction}{0.8}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\RLP}{\code{ReduceLROnPlateau}}
+
+\title{\vspace{-1.8em}\textbf{When Does Rollback Help?}\\[3pt]
+\large Restoring the best checkpoint before reducing the learning rate}
+\author{Raj Kamal Jha}
+\date{December 2026\vspace{-0.8em}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+\RLP{} lowers the learning rate when validation stops improving and continues from the current weights. This report studies a known variant, available in the Sockeye translation toolkit since 2017, that first returns to the best weights seen so far. A first experiment on Fashion-MNIST favoured this rollback scheduler, but the scheduler had a bug and the comparison gave rollback more training time. After fixing both, the two schedulers were compared on two fully connected networks and two CNNs, with ten paired seeds each. Rollback clearly lowered the best validation loss on the two networks that overfitted (by 3.8\% and 8.9\%, in 10 of 10 seeds each) and made no clear difference on the two that did not. When more dropout reduced the overfitting of the same network, most of the gain disappeared. The effect on accuracy was small and changed direction between networks. Rollback therefore acts mainly as a partial remedy for overfitting. It is not a better scheduler in general: it gave no measurable gain on SegFormer, which overfitted very little, and on one of the overfitting networks more dropout worked better.
+\end{abstract}
+
+\section{Question}
+
+When validation loss stops improving, \RLP{} multiplies the learning rate by a factor and carries on. By then the network may already have moved away from its best weights. The rollback scheduler goes back to those weights first, and only then lowers the learning rate.
+
+\begin{quote}
+\emph{Does rollback beat \RLP{}, and if so, when?}
+\end{quote}
+
+\noindent The short answer is that it lowers validation loss when a network overfits, and that the gain was larger where the network overfitted more.
+
+The scheduler was developed independently for this project, but the method itself is not new (Section~\ref{sec:earlier}). The contribution here is a controlled test of the restore step: the same training with and without it, on networks that overfit to different degrees.
+
+\section{The two schedulers}
+
+Both schedulers count the epochs without improvement and act when the count reaches the patience. Algorithm~\ref{alg:rollback} shows the rollback scheduler. Without the two steps in bold, saving and restoring, it does the same as \RLP{}.
+
+\begin{algorithm}[h]
+\caption{Rollback scheduler, called once per epoch}
+\label{alg:rollback}
+\small
+\begin{algorithmic}[1]
+\If{validation loss $<$ best $-$ threshold}
+  \State best $\gets$ validation loss;\; bad epochs $\gets 0$
+  \State \textbf{save weights and optimizer state}
+\Else
+  \State bad epochs $\gets$ bad epochs $+\,1$
+  \If{bad epochs $=$ patience}
+    \State \textbf{restore the saved weights and optimizer state}
+    \State learning rate $\gets$ factor $\times$ current learning rate
+    \State bad epochs $\gets 0$
+  \EndIf
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\section{Earlier work}
+\label{sec:earlier}
+
+\paragraph{Going back.} Undoing a bad step and lowering the learning rate is an old idea. Vogl et al.~\cite{vogl1988} did this for single updates that increased the training error. Denkowski and Neubig~\cite{denkowski2017} applied it to whole phases of training: when progress stopped, they halved the learning rate and restarted from the best earlier point. The Sockeye toolkit~\cite{hieber2017} offers the method studied here as an option of its plateau scheduler, and can also restore the optimizer state.
+
+\paragraph{Going back and overfitting.} Bae et al.~\cite{bae2025} return to the checkpoint with the lowest validation loss at random moments, and find larger gains with more label noise. Jolakoski et al.~\cite{jolakoski2026} report a similar regularising effect on a physics task. Zaidi et al.~\cite{zaidi2023} partly re-initialise the weights, and find that the benefit on clean data mostly disappears once other regularisation is well tuned.
+
+\paragraph{What is missing.} No earlier study was found that isolates the restore step at a plateau cut and relates its gain to overfitting. That is the question tested here.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/curves.pdf}
+\caption{Validation loss over 60 epochs. Lines are means over 10 seeds and bands show the full range. On the networks that overfit, the baseline's loss climbs after the first cuts, while rollback keeps improving for longer and then climbs much less.}
+\label{fig:curves}
+\end{figure*}
+
+\begin{table*}[t]
+\centering\small
+\caption{Best validation loss, 10 paired seeds per row. Differences are rollback minus baseline, so negative values favour rollback. The last row was added as a follow-up test (Section~\ref{sec:why}).}
+\label{tab:loss}
+\begin{tabular}{lcccccc}
+\toprule
+Network & Baseline & Rollback & Difference & 95\% interval & Seeds won & Meets the rule \\
+\midrule
+Small ANN & 0.3063 & 0.3069 & $+0.0005$ & $-0.0010$ to $+0.0021$ & 5/10 & no \\
+Small CNN & 0.2218 & 0.2209 & $-0.0009$ & $-0.0042$ to $+0.0024$ & 6/10 & no \\
+Big ANN & 0.2921 & \textbf{0.2810} & $\mathbf{-0.0111}$ & $-0.0145$ to $-0.0076$ & 10/10 & \textbf{yes} \\
+Medium CNN & 0.2118 & \textbf{0.1930} & $\mathbf{-0.0189}$ & $-0.0254$ to $-0.0124$ & 10/10 & \textbf{yes} \\
+\midrule
+Big ANN, more dropout & 0.2751 & 0.2736 & $-0.0015$ & $-0.0035$ to $+0.0005$ & 7/10 & no \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{The first experiment and its problems}
+\label{sec:v1}
+
+The first experiment (folder \code{v1}) trained one network, $784 \to 512 \to 128 \to 64 \to 10$, on Fashion-MNIST~\cite{xiao2017}. It compared \RLP{} with two rollback versions: \emph{Reset} clears the optimizer state after a rollback, and \emph{Retain} restores the saved state (Table~\ref{tab:v1}).
+
+\begin{table}[h]
+\centering\small
+\caption{First experiment, 10 runs per scheduler (mean).}
+\label{tab:v1}
+\begin{tabular}{lcc}
+\toprule
+Scheduler & Best val.\ loss & Epochs trained \\
+\midrule
+Rollback + Reset & 0.2753 & 45.7 \\
+Rollback + Retain & 0.2743 & 41.8 \\
+\RLP{} & 0.2846 & 29.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A later review of the code and logs found four problems:
+\begin{enumerate}
+\item \textbf{Restore bug (Retain only).} The saved optimizer state also contained the old learning rate. Two rollbacks without an improvement between them restored that old value, so the second cut had no further effect. The optimizer could also change the saved state after it had been restored.
+\item \textbf{Unequal training.} Every rollback restarted the early-stopping counter, but a learning-rate cut in the baseline did not. Rollback therefore trained for longer.
+\item \textbf{Unequal patience.} At the same patience value, \RLP{} waits one epoch longer than rollback before it cuts.
+\item \textbf{Unpaired runs.} The schedulers did not share seeds.
+\end{enumerate}
+
+The same logs also held a clue. After the first cut, the baseline's training loss kept falling while its validation loss rose, which is the usual sign of overfitting. This led to the explanation tested below: \emph{rollback helps because it limits overfitting}.
+
+\section{Setup of the corrected experiment}
+\label{sec:setup}
+
+\paragraph{Networks.} Two network types were used, each in a size expected to overfit little and a size expected to overfit clearly (Table~\ref{tab:nets}). Within a type, the networks differ only in width. The fully connected networks (ANN) have three hidden layers, and the CNNs have six $3\times3$ convolutions in three blocks. All use batch normalisation, GELU and dropout.
+
+\begin{table}[h]
+\centering\small
+\caption{Networks. \emph{Rise} is how far the baseline's validation loss climbs from its best value to the mean of the last five epochs, averaged over 10 seeds.}
+\label{tab:nets}
+\begin{tabular}{llrr}
+\toprule
+Network & Width & Weights & Rise \\
+\midrule
+Small ANN & 64, 32, 16 & 53{,}242 & 0.5\% \\
+Big ANN & 2048, 1024, 512 & 4{,}242{,}954 & 18.4\% \\
+Small CNN & 8, 16, 32 & 18{,}482 & 2.2\% \\
+Medium CNN & 32, 64, 128 & 288{,}170 & 49.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Training.} The 60{,}000 training images were split into 48{,}000 for training and 12{,}000 for validation. Training used cross-entropy, AdamW~\cite{loshchilov2019}, a learning rate of $5\times10^{-3}$, weight decay of $10^{-3}$ and batches of 250. Every run lasted 60 epochs without early stopping.
+
+\paragraph{Matched schedulers.} Both cut after three bad epochs, by a factor of 0.25, at most four times, and with the same improvement threshold. Rollback restored the optimizer state (Retain). For each of the 10 seeds, both schedulers started from the same weights and saw the same batches. The saved histories confirm this: in every pair, the two runs were identical up to the first cut and differed from the next epoch on.
+
+\paragraph{Decision rule.} The rule was fixed before the runs. Rollback helps a network only if it has the lower best validation loss in at least 8 of 10 seeds \emph{and} the 95\% confidence interval of the mean paired difference excludes zero.
+
+\paragraph{One change of plan.} The larger CNN was first planned with 64, 128 and 256 channels. One baseline run showed very strong overfitting (55.7\% rise) and a long run time, so it was replaced by the medium CNN. This was decided before any rollback run of either size.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/overfitting_vs_gain.pdf}
+\caption{The more the baseline overfits, the more rollback lowers the best validation loss. Circles are ANNs, squares are CNNs, and bars are 95\% intervals. The horizontal axis is logarithmic.}
+\label{fig:gain}
+\end{figure}
+
+\section{Main result: validation loss}
+\label{sec:loss}
+
+Rollback met the rule on both networks that overfit and on neither of the others (Table~\ref{tab:loss}, Figure~\ref{fig:curves}). The test set, which was not used for any decision, agrees: test loss at the chosen epoch was lower in 10 of 10 seeds for the big ANN ($-0.0117$) and for the medium CNN ($-0.0159$), with no clear difference on the small networks.
+
+Two details matter for reading this result:
+\begin{itemize}
+\item \textbf{It is more than keeping the best checkpoint.} Both schedulers are judged at their own best epoch. Rollback still wins, because training continues from the good weights and improves on them.
+\item \textbf{It is not a matter of training time.} All runs have the same number of epochs and learning-rate cuts.
+\end{itemize}
+
+\section{Why it helps: overfitting}
+\label{sec:why}
+
+Comparing a small with a large network does not isolate overfitting, because width changes other things as well. A follow-up test therefore kept the big ANN and raised its dropout to 0.6 in every layer. The rule was again set in advance: if overfitting is the reason, the gain should fall to less than half.
+
+With more dropout, the baseline's rise fell from 18.4\% to 3.2\%, and rollback's gain fell from 0.0111 to 0.0015. About 86\% of the gain disappeared, and what remains could be zero.
+
+Figure~\ref{fig:gain} puts all five settings together. Their order by overfitting is also their order by gain, across both network types. This pattern was noticed after the runs. It rests on five settings from one dataset, and both axes use the baseline's best loss, so it should be read as a consistent pattern and not as a law.
+
+A simple reading fits these results. After a plateau, the baseline continues from weights that have already started to fit the training set too closely. A lower learning rate makes the steps smaller but does not undo this. Rollback returns to weights from before that point. In the big ANN, the final training loss was 0.087 for the baseline and 0.143 for rollback, so rollback did fit the training data less closely. Overfitting that starts soon after a learning-rate cut has also been reported in adversarial training~\cite{rice2020}.
+
+\section{Loss and accuracy}
+\label{sec:acc}
+
+A lower loss does not have to mean more correct predictions. Accuracy only asks whether the right class has the highest score. Cross-entropy also looks at the confidence, and punishes confident mistakes heavily.
+
+The baseline shows how far the two can drift apart. In the medium CNN, its validation loss ended 49\% above its best value, yet validation accuracy at the end was slightly \emph{higher} than at the best-loss epoch (93.3\% against 93.1\%). The extra loss therefore comes mainly from growing overconfidence and not from more mistakes. Guo et al.~\cite{guo2017} describe the same effect: a network can overfit the loss without overfitting the accuracy.
+
+\subsection{How accuracy was compared}
+
+At first, accuracy was read at the epoch with the best loss. This was a mistake. It favours rollback, because the baseline's best loss comes early, before its accuracy peaks. Read that way, rollback appeared 0.40 points better on the big ANN. In the corrected comparison, each run is read at its own best validation accuracy. For the ANN, this correction was made after its loss results were known. For the medium CNN, it was fixed before any rollback run.
+
+\subsection{Result}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/accuracy.pdf}
+\caption{Test accuracy at each run's best validation accuracy, rollback minus baseline, with 95\% intervals over 10 seeds. Positive values favour rollback. Circles are ANNs and squares are CNNs.}
+\label{fig:acc}
+\end{figure}
+
+The effect is small and has no fixed direction (Figure~\ref{fig:acc}):
+\begin{itemize}
+\item \textbf{Big ANN:} rollback was 0.25 points \emph{lower} (interval $-0.42$ to $-0.07$, 2 of 10 seeds). With more dropout it was 0.35 points lower.
+\item \textbf{Medium CNN:} rollback was 0.18 points \emph{higher} (interval $+0.09$ to $+0.27$, 10 of 10 seeds).
+\item \textbf{Small networks:} no clear difference.
+\end{itemize}
+
+Guo et al.~\cite{guo2017} saw a related trade-off: test error kept falling while the loss overfitted. This may explain why the baseline was slightly more accurate on the big ANN. The medium CNN does not follow it. One possible reason is that it overfits far more, so there is more to undo. It is also a different kind of network, and these runs cannot separate the two.
+
+\subsection{Letting the schedulers watch accuracy}
+
+If accuracy is the goal, the scheduler could follow it directly. In a second follow-up on the big ANN, both schedulers monitored validation accuracy instead of loss. Rollback still did not win: the difference was $-0.07$ points (interval $-0.22$ to $+0.08$, 4 of 10 seeds). Watching accuracy removed most of the disadvantage but created no advantage.
+
+\section{Agreement with earlier work}
+\label{sec:agree}
+
+Several patterns reported by others also appear here (Table~\ref{tab:agree}). These comparisons were made after the runs. They are not replications, because the methods and data differ.
+
+\begin{table*}[t]
+\centering\small
+\caption{Earlier findings and the matching pattern in this experiment. The last column names the main difference in setting.}
+\label{tab:agree}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.31\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.21\textwidth}@{}}
+\toprule
+Earlier finding & This experiment & Main difference \\
+\midrule
+Guo et al.~\cite{guo2017}: after a learning-rate cut, the loss overfits while accuracy improves & Baseline validation accuracy rose from its best-loss epoch to the last five epochs (big ANN 90.0\% to 90.6\%, medium CNN 93.1\% to 93.3\%) while the loss rose by 18\% and 49\% & Networks and datasets \\
+\addlinespace
+Venter et al.~\cite{venter2021}: the same effect in fully connected networks, stronger in larger ones & The big ANN shows it, the small ANN does not & Closest match: Fashion-MNIST was also used \\
+\addlinespace
+Rice et al.~\cite{rice2020}: overfitting starts soon after a learning-rate cut & The baseline's validation loss climbs after the first cuts on the networks that overfit & Theirs is adversarial training \\
+\addlinespace
+Bae et al.~\cite{bae2025}: more overfitting, more benefit from going back & Same order in all five settings (Figure~\ref{fig:gain}) & Theirs comes from wrong labels, with random resets \\
+\addlinespace
+Zaidi et al.~\cite{zaidi2023}: resetting helps little once regularisation is strong & More dropout removed about 86\% of the gain & They re-initialise the weights partly \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+One result points the other way. Rice et al.\ found that no single remedy beat early stopping. Here, more dropout gave a lower best validation loss than either scheduler with the original dropout. The settings differ, so this is not a contradiction.
+
+\section{A larger task: SegFormer on steel defects}
+\label{sec:steel}
+
+The scheduler was also used in a separate project that segments four types of surface defects in steel images. The model there was SegFormer-B2~\cite{xie2021} with a pretrained encoder. The score combines Dice and image-level accuracy, higher is better, and both schedulers followed this score instead of the loss.
+
+\paragraph{Result.} Over five paired seeds, the model scored 0.7139 with rollback and 0.7133 with \RLP{}. The mean difference of $+0.0006$ (95\% interval $-0.0026$ to $+0.0038$, 3 of 5 seeds) is no measurable gain. The best validation loss did not differ either ($+0.0004$, interval $-0.0020$ to $+0.0028$, 2 of 5 seeds).
+
+\paragraph{SegFormer was not overfitting.} Measured as in Table~\ref{tab:nets}, the validation loss of the five \RLP{} runs ended only 1.9\% above its best value on average (1.4 to 2.5\% per run). With rollback it was 0.6\%. This is in the range of the small networks, far below the 18.4\% and 49.0\% of the networks where rollback helped. With almost no overfitting to undo, no gain would be expected, and none was found.
+
+\section{When to use it}
+\label{sec:use}
+
+\begin{itemize}
+\item \textbf{As a default: no.} \RLP{} is simpler and does not need to store a copy of the model and optimizer state.
+\item \textbf{If the network overfits: first reduce the overfitting.} On the big ANN, \RLP{} with more dropout reached a lower mean loss (0.2751) than rollback with the original dropout (0.2810), and about the same accuracy as \RLP{} with the original dropout (91.06\% in both cases).
+\item \textbf{If it still overfits and the predicted probabilities matter:} rollback is worth trying. An example is deciding which predictions a person should check.
+\item \textbf{If only accuracy matters:} compare both on the task, because the effect can go either way.
+\end{itemize}
+
+\section{Limits and open questions}
+\label{sec:limits}
+
+\begin{itemize}
+\item The controlled results come from one dataset of small grey-scale images and four networks.
+\item One set of scheduler settings was tested (patience, factor and number of cuts).
+\item The first experiment's network and its Reset version were not repeated with the corrected setup.
+\item Overconfidence was inferred from loss and accuracy. Calibration was not measured directly.
+\item Dropout was the only other remedy tested, at one higher level and on one network. Weight decay, data augmentation and a lower starting learning rate were not compared.
+\item Two natural alternatives were not compared: averaging the weights during training (EMA), which can also reduce overfitting~\cite{morales2024}, and temperature scaling~\cite{guo2017}, which corrects overconfidence after training without changing accuracy.
+\item It remains open why accuracy fell on the big ANN and rose on the medium CNN.
+\end{itemize}
+
+\section{Conclusion}
+
+The first experiment suggested that rollback was better than \RLP{}, without showing why. With the bug fixed and the comparison made fair, the answer is more specific. Rollback lowers validation loss when a network overfits, by up to 8.9\% in these tests, and it makes no clear difference otherwise. Reducing the overfitting of the same network removed most of the gain, which supports overfitting as the reason. The effect on accuracy is small and depends on the network. Rollback is therefore a known and targeted tool for training that overfits, not a replacement for the standard scheduler.
+
+\paragraph{Code and data.} The scheduler, both notebooks, the history of every Fashion-MNIST run and the script that draws the figures are in the repository: \url{https://github.com/rajkamal-jha/deep-learning-investigations}. The SegFormer runs belong to a separate project and are not included.
+
+\begin{thebibliography}{14}\small
+\bibitem{bae2025} Y.~Bae, Y.~Song and H.~Jeong. Stochastic resetting mitigates latent gradient bias of SGD from label noise. \emph{Machine Learning: Science and Technology}, 6, 015062, 2025.
+\bibitem{denkowski2017} M.~Denkowski and G.~Neubig. Stronger Baselines for Trustable Results in Neural Machine Translation. \emph{Proceedings of the First Workshop on Neural Machine Translation}, pp.~18--27, 2017.
+\bibitem{guo2017} C.~Guo, G.~Pleiss, Y.~Sun and K.~Q.~Weinberger. On Calibration of Modern Neural Networks. \emph{International Conference on Machine Learning}, pp.~1321--1330, 2017.
+\bibitem{hieber2017} F.~Hieber, T.~Domhan, M.~Denkowski, D.~Vilar, A.~Sokolov et al. Sockeye: A Toolkit for Neural Machine Translation. arXiv:1712.05690, 2017.
+\bibitem{jolakoski2026} P.~Jolakoski, L.~Basnarkov, T.~Sandev, Y.~Tang and L.~Kocarev. The implicit regularizing effect of stochastic resetting in deep learning analysis of anomalous diffusion. \emph{Chaos}, 36(6), 063121, 2026.
+\bibitem{loshchilov2019} I.~Loshchilov and F.~Hutter. Decoupled Weight Decay Regularization. \emph{International Conference on Learning Representations}, 2019.
+\bibitem{morales2024} D.~Morales-Brotons, T.~Vogels and H.~Hendrikx. Exponential Moving Average of Weights in Deep Learning: Dynamics and Benefits. \emph{Transactions on Machine Learning Research}, 2024.
+\bibitem{rice2020} L.~Rice, E.~Wong and J.~Z.~Kolter. Overfitting in adversarially robust deep learning. \emph{International Conference on Machine Learning}, 2020.
+\bibitem{venter2021} A.~E.~W.~Venter, M.~W.~Theunissen and M.~H.~Davel. Pre-interpolation Loss Behavior in Neural Networks. \emph{Artificial Intelligence Research (SACAIR 2020)}, Springer, 2020.
+\bibitem{vogl1988} T.~P.~Vogl, J.~K.~Mangis, A.~K.~Rigler, W.~T.~Zink and D.~L.~Alkon. Accelerating the convergence of the back-propagation method. \emph{Biological Cybernetics}, 59, 257--263, 1988.
+\bibitem{xiao2017} H.~Xiao, K.~Rasul and R.~Vollgraf. Fashion-MNIST: a Novel Image Dataset for Benchmarking Machine Learning Algorithms. arXiv:1708.07747, 2017.
+\bibitem{xie2021} E.~Xie, W.~Wang, Z.~Yu, A.~Anandkumar, J.~M.~Alvarez and P.~Luo. SegFormer: Simple and Efficient Design for Semantic Segmentation with Transformers. \emph{Advances in Neural Information Processing Systems}, 2021.
+\bibitem{zaidi2023} S.~Zaidi, T.~Berariu, H.~Kim, J.~Bornschein, C.~Clopath et al. When Does Re-initialization Work? \emph{Proceedings of Machine Learning Research}, 187, 2023.
+\end{thebibliography}
+
+\end{document}
